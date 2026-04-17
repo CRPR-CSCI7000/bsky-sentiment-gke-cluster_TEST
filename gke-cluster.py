@@ -217,7 +217,7 @@ def create_gke_cluster(cluster_name, enable_spot=True):
         # Configure ML inference node pool optimized for DistilBERT sentiment analysis
         # Enable autoscaling from 3 to 9 nodes for balanced performance and cost
         node_pool_ml = container_v1.NodePool(
-            name="ml-pool",
+            name="ml-inference-pool",
             config=node_config_ml,
             initial_node_count=NODE_COUNT,
             autoscaling=container_v1.NodePoolAutoscaling(
