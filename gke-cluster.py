@@ -196,8 +196,8 @@ def create_gke_cluster(cluster_name, enable_spot=True):
             spot=enable_spot,
             taints=[
                 container_v1.NodeTaint(
-                    key="dedicated",
-                    value="ml",
+                    key="workload-type",
+                    value="ml-inference",
                     effect=container_v1.NodeTaint.Effect.NO_SCHEDULE,
                 )
             ],
