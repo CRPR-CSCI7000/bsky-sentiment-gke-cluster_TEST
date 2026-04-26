@@ -37,6 +37,43 @@ DISK_SIZE_GB = 20  # Minimum disk size
 DISK_SIZE_GB_ML = 50  # Larger disk for ML node pool
 DISK_TYPE = "pd-standard"  # Standard persistent disk (cheapest)
 
+TAINT_POLICIES = {
+    "legacy-compatible": {
+        "key": "dedicated",
+        "value": "ml",
+        "effect": container_v1.NodeTaint.Effect.NO_SCHEDULE,
+        "effect_name": "NoSchedule",
+        "description": "Legacy taint for compatibility with existing workloads.",
+    },
+    "inference-strict": {
+        "key": "workload-type",
+        "value": "ml-inference",
+        "effect": container_v1.NodeTaint.Effect.NO_SCHEDULE,
+        "effect_name": "NoSchedule",
+        "description": "Strict inference isolation for ML-serving workloads.",
+    },
+    "inference-preferred": {
+        "key": "workload-type",
+        "value": "ml-inference",
+        "effect": container_v1.NodeTaint.Effect.PREFER_NO_SCHEDULE,
+        "effect_name": "PreferNoSchedule",
+        "description": "Prefer inference placement but allow fallback scheduling.",
+    },
+}
+DEFAULT_TAINT_POLICY = "inference-strict"
+
+
+def get_taint_policy(policy_name):
+    """Resolve taint policy, with fallback for unknown values."""
+    requested = (policy_name or DEFAULT_TAINT_POLICY).strip().lower()
+    if requested not in TAINT_POLICIES:
+        print(
+            f"⚠️  Unknown taint policy '{requested}'. "
+            f"Falling back to '{DEFAULT_TAINT_POLICY}'."
+        )
+        requested = DEFAULT_TAINT_POLICY
+    return requested, TAINT_POLICIES[requested]
+
 def create_cloud_nat(cluster_name):
     """Create Cloud Router and Cloud NAT for private cluster internet access."""
     try:
@@ -145,7 +182,7 @@ def create_cloud_nat(cluster_name):
         print(f"     --nat-all-subnet-ip-ranges")
         return False
 
-def create_gke_cluster(cluster_name, enable_spot=True):
+def create_gke_cluster(cluster_name, enable_spot=True, taint_policy=DEFAULT_TAINT_POLICY):
     """Create a GKE cluster with cost-optimized settings using mostly defaults.
 
     We keep only options that directly reduce cost:
@@ -155,6 +192,8 @@ def create_gke_cluster(cluster_name, enable_spot=True):
     Everything else is left to GKE defaults to reduce complexity and drift.
     """
     try:
+        taint_policy_name, taint_policy_config = get_taint_policy(taint_policy)
+
         print(f"\n{'='*70}")
         print(f"🚀 Creating GKE Cluster: '{cluster_name}'")
         print(f"{'='*70}")
@@ -172,7 +211,14 @@ def create_gke_cluster(cluster_name, enable_spot=True):
         print(f"   Autoscaling: 0-{ML_MAX_NODES} nodes")
         print(f"   Spot Instances: {'✅ Enabled' if enable_spot else '❌ Disabled'}")
         print(f"   Disk: {DISK_SIZE_GB_ML}GB {DISK_TYPE}")
-        print(f"   Taint: dedicated=ml:NoSchedule")
+        print(
+            f"   Taint Policy: {taint_policy_name} "
+            f"({taint_policy_config['description']})"
+        )
+        print(
+            f"   Taint: {taint_policy_config['key']}="
+            f"{taint_policy_config['value']}:{taint_policy_config['effect_name']}"
+        )
         
         # Configure a minimal node config with cost savers for default pool
         # Spot instances (preemptible) enabled by default
@@ -196,11 +242,15 @@ def create_gke_cluster(cluster_name, enable_spot=True):
             spot=enable_spot,
             taints=[
                 container_v1.NodeTaint(
-                    key="dedicated",
-                    value="ml",
-                    effect=container_v1.NodeTaint.Effect.NO_SCHEDULE,
+                    key=taint_policy_config["key"],
+                    value=taint_policy_config["value"],
+                    effect=taint_policy_config["effect"],
                 )
             ],
+            labels={
+                "workload-class": "ml-inference",
+                "taint-policy": taint_policy_name,
+            },
             image_type="COS_CONTAINERD",
             gcfs_config=container_v1.GcfsConfig(
                 enabled=True,
@@ -361,7 +411,10 @@ def create_gke_cluster(cluster_name, enable_spot=True):
         print(f"   python gke-cluster.py scale --name {cluster_name} --nodes 0")
         
         print(f"\n💡 Important Notes:")
-        print(f"   • ML pool has taint: dedicated=ml:NoSchedule")
+        print(
+            f"   • ML pool has taint: {taint_policy_config['key']}="
+            f"{taint_policy_config['value']}:{taint_policy_config['effect_name']}"
+        )
         print(f"   • Only workloads with matching toleration can run on ML nodes")
         print(f"   • ML pool autoscales from 0 to {ML_MAX_NODES} nodes")
         print(f"   • Nodes use private IPs only (no external IP quota needed)")
@@ -694,6 +747,17 @@ def list_clusters():
     except Exception as e:
         print(f"❌ Error listing clusters: {e}")
 
+
+def list_taint_policies():
+    """Print available taint policies."""
+    print("\nML taint policies:")
+    for name, policy in TAINT_POLICIES.items():
+        print(
+            f"  - {name}: {policy['key']}={policy['value']}:{policy['effect_name']}"
+        )
+        print(f"      {policy['description']}")
+
+
 def main():
     """Main function to handle cluster operations."""
     parser = argparse.ArgumentParser(
@@ -701,8 +765,8 @@ def main():
     )
     parser.add_argument(
         "action",
-        choices=["create", "delete", "list", "scale"],
-        help="Action to perform: create cluster, delete cluster, list clusters, or scale cluster"
+        choices=["create", "delete", "list", "scale", "taint-policies"],
+        help="Action to perform: create cluster, delete cluster, list clusters, scale cluster, or show taint policies"
     )
     parser.add_argument(
         "--name",
@@ -724,6 +788,12 @@ def main():
         "--pool",
         help="Specific node pool to scale (default: scale all pools)"
     )
+    parser.add_argument(
+        "--taint-policy",
+        choices=sorted(TAINT_POLICIES.keys()),
+        default=DEFAULT_TAINT_POLICY,
+        help="ML node taint policy for cluster creation"
+    )
     
     args = parser.parse_args()
     
@@ -733,7 +803,7 @@ def main():
     
     if args.action == "create":
         enable_spot = not args.no_spot
-        success = create_gke_cluster(args.name, enable_spot)
+        success = create_gke_cluster(args.name, enable_spot, args.taint_policy)
         if not success:
             sys.exit(1)
     elif args.action == "delete":
@@ -746,6 +816,8 @@ def main():
         success = scale_cluster(args.name, args.nodes, args.pool)
         if not success:
             sys.exit(1)
+    elif args.action == "taint-policies":
+        list_taint_policies()
 
 if __name__ == "__main__":
     main()
