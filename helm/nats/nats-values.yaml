@@ -46,3 +46,13 @@ podTemplate:
 # Include nats-box for debugging ML pipeline
 natsBox:
   enabled: true
+
+# Optional scheduling alignment examples for ML profile pools:
+# podTemplate:
+#   nodeSelector:
+#     cloud.google.com/gke-nodepool: ml-inference-pool
+#   tolerations:
+#     - key: "dedicated"
+#       operator: "Equal"
+#       value: "ml"
+#       effect: "NoSchedule"

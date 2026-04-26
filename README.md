@@ -8,12 +8,12 @@ This script creates a Google Kubernetes Engine (GKE) cluster optimized for cost 
 - **Zone**: us-central1-b
 - **Region**: us-central1
 - **Default Node Pool**: t2d-standard-2 (2 vCPUs, 8GB RAM)
-- **ML Node Pool**: n2d-highcpu-4 (4 vCPUs, 4GB RAM) with dedicated=ml:NoSchedule taint
+- **ML Node Pool**: Profile-driven (`balanced`, `cost-guarded`, `throughput`) with dedicated=ml:NoSchedule taint
 - **Initial Node Count**: 3 nodes per pool
 - **Instance Type**: Spot instances (preemptible) for 60-91% cost savings
 - **Disk**: 20GB standard persistent disk for default pool, 50GB for ML pool
 - **Network**: Private nodes (no external IPs, Cloud NAT for internet access)
-- **ML Pool Autoscaling**: 0-6 nodes
+- **ML Pool Autoscaling**: Profile-dependent (0-4, 0-6, or 0-8 nodes)
 - **Estimated Cost**: ~$40-67/month with spot instances
 
 ## Features
@@ -22,7 +22,8 @@ This script creates a Google Kubernetes Engine (GKE) cluster optimized for cost 
 - ✅ Private nodes (no external IPs - saves on quota)
 - ✅ Automatic Cloud NAT setup for internet access
 - ✅ Dual node pools (default + ML-optimized)
-- ✅ ML pool autoscaling (0-6 nodes)
+- ✅ ML profile selection via `--ml-profile`
+- ✅ ML pool autoscaling based on selected profile
 - ✅ Workload Identity for secure GCP access
 - ✅ Cost Management for cost allocation tracking
 - ✅ Container-Optimized OS (COS_CONTAINERD)
@@ -73,6 +74,9 @@ python gke-cluster.py create
 # Create cluster with custom name
 python gke-cluster.py create --name my-cluster
 
+# Create cluster with throughput ML profile
+python gke-cluster.py create --ml-profile throughput
+
 # Create cluster without spot instances (more expensive but more reliable)
 python gke-cluster.py create --no-spot
 ```
@@ -92,7 +96,7 @@ python gke-cluster.py scale --name cost-optimized-cluster --nodes 5
 python gke-cluster.py scale --nodes 0
 
 # Scale specific pool only
-python gke-cluster.py scale --name cost-optimized-cluster --nodes 3 --pool ml-pool
+python gke-cluster.py scale --name cost-optimized-cluster --nodes 3 --pool ml-inference-pool
 
 # Scale default pool only
 python gke-cluster.py scale --nodes 2 --pool default-pool
@@ -102,6 +106,12 @@ python gke-cluster.py scale --nodes 2 --pool default-pool
 
 ```bash
 python gke-cluster.py list
+```
+
+### List Node Pool Profiles
+
+```bash
+python gke-cluster.py profiles
 ```
 
 ### Delete a Cluster
@@ -143,12 +153,12 @@ kubectl get nodes --show-labels | grep pool
 - **Disk**: 20GB standard persistent disk
 - **Autoscaling**: Manual (use scale command)
 
-### ML Pool
-- **Machine Type**: n2d-highcpu-4 (4 vCPUs, 4GB RAM)
+### ML Pool (`ml-inference-pool`)
+- **Machine Type**: Profile-driven
 - **Purpose**: ML inference workloads (optimized for ONNX INT8 models)
-- **Disk**: 50GB standard persistent disk
+- **Disk**: Profile-driven (40Gi / 50Gi / 80Gi)
 - **Taint**: `dedicated=ml:NoSchedule`
-- **Autoscaling**: Enabled (0-6 nodes)
+- **Autoscaling**: Enabled (max nodes depend on profile)
 
 To deploy to ML pool, add toleration and node selector:
 ```yaml
@@ -158,7 +168,7 @@ tolerations:
   value: "ml"
   effect: "NoSchedule"
 nodeSelector:
-  cloud.google.com/gke-nodepool: ml-pool
+  cloud.google.com/gke-nodepool: ml-inference-pool
 ```
 
 ## Private Nodes & Cloud NAT
@@ -188,8 +198,9 @@ The cluster uses **private nodes** to save on external IP quota:
 
 ### Machine Type Selection
 - **Default Pool (t2d-standard-2)**: 2 vCPUs, 8GB RAM
-- **ML Pool (n2d-highcpu-4)**: 4 vCPUs, 4GB RAM (compute-optimized)
-- **Total capacity**: 18 vCPUs, 48GB RAM at full scale (3+6 nodes)
+- **ML Pool Profile `balanced`**: n2d-highcpu-4, max 6 nodes
+- **ML Pool Profile `cost-guarded`**: n2d-highcpu-4, max 4 nodes
+- **ML Pool Profile `throughput`**: n2d-highcpu-8, max 8 nodes
 
 ### Storage Optimization
 - **Standard Persistent Disk**: Cheapest disk option
@@ -221,13 +232,12 @@ The cluster enables cost management to help track costs:
 python gke-cluster.py scale --nodes 5
 
 # Scale specific pool
-python gke-cluster.py scale --nodes 3 --pool ml-pool
+python gke-cluster.py scale --nodes 3 --pool ml-inference-pool
 
 # Scale to 0 to minimize costs
 python gke-cluster.py scale --nodes 0
 
-# ML pool autoscales automatically (0-6 nodes)
-# based on workload demand
+# ML pool autoscales based on selected profile
 ```
 
 ## Troubleshooting

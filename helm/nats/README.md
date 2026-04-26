@@ -2,6 +2,10 @@
 
 This directory contains NATS JetStream configuration and examples for the GKE cluster.
 
+The cluster manager now provisions ML node pool profiles under the name
+`ml-inference-pool`. If you pin workloads to the ML pool, update selectors to
+`cloud.google.com/gke-nodepool: ml-inference-pool`.
+
 ## Files Structure
 ```
 nats/
