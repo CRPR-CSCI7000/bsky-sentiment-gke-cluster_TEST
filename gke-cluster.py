@@ -30,12 +30,45 @@ DEFAULT_CLUSTER_NAME = "cost-optimized-cluster"
 ZONE = "us-central1-b"  # Single zone for cost optimization
 REGION = ZONE.rsplit("-", 1)[0]
 MACHINE_TYPE = "t2d-standard-2"  # Ultra-low-cost machine (2 vCPUs, 8GB RAM)
-MACHINE_TYPE_ML = "n2d-highcpu-4"  # Compute-optimized for ML inference (4 vCPUs, 4GB RAM)
 NODE_COUNT = 3  # Start with 3 nodes for cost optimization
-ML_MAX_NODES = 6  # Max nodes for ML pool autoscaling
 DISK_SIZE_GB = 20  # Minimum disk size
-DISK_SIZE_GB_ML = 50  # Larger disk for ML node pool
 DISK_TYPE = "pd-standard"  # Standard persistent disk (cheapest)
+ML_NODE_POOL_NAME = "ml-inference-pool"
+
+NODE_POOL_PROFILES = {
+    "balanced": {
+        "ml_machine_type": "n2d-highcpu-4",
+        "ml_disk_size_gb": 50,
+        "ml_max_nodes": 6,
+        "description": "Default profile balancing cost and burst capacity.",
+    },
+    "cost-guarded": {
+        "ml_machine_type": "n2d-highcpu-4",
+        "ml_disk_size_gb": 40,
+        "ml_max_nodes": 4,
+        "description": "Lower max scale for tighter monthly cost ceilings.",
+    },
+    "throughput": {
+        "ml_machine_type": "n2d-highcpu-8",
+        "ml_disk_size_gb": 80,
+        "ml_max_nodes": 8,
+        "description": "Higher CPU and autoscaling headroom for sustained inference load.",
+    },
+}
+
+DEFAULT_NODE_POOL_PROFILE = "balanced"
+
+
+def get_node_pool_profile(profile_name):
+    """Resolve node pool profile config and fall back to balanced if unknown."""
+    requested = (profile_name or DEFAULT_NODE_POOL_PROFILE).strip().lower()
+    if requested not in NODE_POOL_PROFILES:
+        print(
+            f"⚠️  Unknown profile '{requested}'. "
+            f"Falling back to '{DEFAULT_NODE_POOL_PROFILE}'."
+        )
+        requested = DEFAULT_NODE_POOL_PROFILE
+    return requested, NODE_POOL_PROFILES[requested]
 
 def create_cloud_nat(cluster_name):
     """Create Cloud Router and Cloud NAT for private cluster internet access."""
@@ -145,7 +178,7 @@ def create_cloud_nat(cluster_name):
         print(f"     --nat-all-subnet-ip-ranges")
         return False
 
-def create_gke_cluster(cluster_name, enable_spot=True):
+def create_gke_cluster(cluster_name, enable_spot=True, ml_profile=DEFAULT_NODE_POOL_PROFILE):
     """Create a GKE cluster with cost-optimized settings using mostly defaults.
 
     We keep only options that directly reduce cost:
@@ -155,6 +188,11 @@ def create_gke_cluster(cluster_name, enable_spot=True):
     Everything else is left to GKE defaults to reduce complexity and drift.
     """
     try:
+        profile_name, profile = get_node_pool_profile(ml_profile)
+        ml_machine_type = profile["ml_machine_type"]
+        ml_disk_size_gb = profile["ml_disk_size_gb"]
+        ml_max_nodes = profile["ml_max_nodes"]
+
         print(f"\n{'='*70}")
         print(f"🚀 Creating GKE Cluster: '{cluster_name}'")
         print(f"{'='*70}")
@@ -167,11 +205,12 @@ def create_gke_cluster(cluster_name, enable_spot=True):
         print(f"   Spot Instances: {'✅ Enabled' if enable_spot else '❌ Disabled'}")
         print(f"   Disk: {DISK_SIZE_GB}GB {DISK_TYPE}")
         print(f"\n🤖 ML Node Pool:")
-        print(f"   Machine Type: {MACHINE_TYPE_ML} (4 vCPUs, 4GB RAM)")
+        print(f"   Profile: {profile_name} ({profile['description']})")
+        print(f"   Machine Type: {ml_machine_type}")
         print(f"   Initial Nodes: {NODE_COUNT}")
-        print(f"   Autoscaling: 0-{ML_MAX_NODES} nodes")
+        print(f"   Autoscaling: 0-{ml_max_nodes} nodes")
         print(f"   Spot Instances: {'✅ Enabled' if enable_spot else '❌ Disabled'}")
-        print(f"   Disk: {DISK_SIZE_GB_ML}GB {DISK_TYPE}")
+        print(f"   Disk: {ml_disk_size_gb}GB {DISK_TYPE}")
         print(f"   Taint: dedicated=ml:NoSchedule")
         
         # Configure a minimal node config with cost savers for default pool
@@ -190,8 +229,8 @@ def create_gke_cluster(cluster_name, enable_spot=True):
         # Disable external IPs to save on quota (use Cloud NAT for egress)
         # Enable GCFS (Google Container File System) for image streaming
         node_config_ml = container_v1.NodeConfig(
-            machine_type=MACHINE_TYPE_ML,
-            disk_size_gb=DISK_SIZE_GB_ML,
+            machine_type=ml_machine_type,
+            disk_size_gb=ml_disk_size_gb,
             disk_type=DISK_TYPE,
             spot=enable_spot,
             taints=[
@@ -217,13 +256,13 @@ def create_gke_cluster(cluster_name, enable_spot=True):
         # Configure ML inference node pool optimized for DistilBERT sentiment analysis
         # Enable autoscaling from 3 to 9 nodes for balanced performance and cost
         node_pool_ml = container_v1.NodePool(
-            name="ml-pool",
+            name=ML_NODE_POOL_NAME,
             config=node_config_ml,
             initial_node_count=NODE_COUNT,
             autoscaling=container_v1.NodePoolAutoscaling(
                 enabled=True,
                 min_node_count=0,
-                max_node_count=ML_MAX_NODES,
+                max_node_count=ml_max_nodes,
             ),
         )
         
@@ -355,7 +394,10 @@ def create_gke_cluster(cluster_name, enable_spot=True):
         print(f"   python gke-cluster.py scale --name {cluster_name} --nodes 5")
         
         print(f"\n   # Scale specific pool")
-        print(f"   python gke-cluster.py scale --name {cluster_name} --nodes 5 --pool ml-pool")
+        print(
+            f"   python gke-cluster.py scale --name {cluster_name} "
+            f"--nodes 5 --pool {ML_NODE_POOL_NAME}"
+        )
         
         print(f"\n   # Scale to 0 to save money")
         print(f"   python gke-cluster.py scale --name {cluster_name} --nodes 0")
@@ -363,7 +405,7 @@ def create_gke_cluster(cluster_name, enable_spot=True):
         print(f"\n💡 Important Notes:")
         print(f"   • ML pool has taint: dedicated=ml:NoSchedule")
         print(f"   • Only workloads with matching toleration can run on ML nodes")
-        print(f"   • ML pool autoscales from 0 to {ML_MAX_NODES} nodes")
+        print(f"   • ML pool autoscales from 0 to {ml_max_nodes} nodes")
         print(f"   • Nodes use private IPs only (no external IP quota needed)")
         print(f"   • Cloud NAT provides outbound internet access")
         
@@ -372,7 +414,7 @@ def create_gke_cluster(cluster_name, enable_spot=True):
         print(f"💰 Cost Estimation (Spot Instances)")
         print(f"{'='*70}")
         print(f"   Default Pool ({NODE_COUNT} x {MACHINE_TYPE}): ~$20-33/month")
-        print(f"   ML Pool ({NODE_COUNT} x {MACHINE_TYPE_ML}):     ~$15-25/month")
+        print(f"   ML Pool ({NODE_COUNT} x {ml_machine_type}):     ~$15-25/month")
         print(f"   Persistent Disk (100GB standard):   ~$4/month")
         print(f"   Cloud NAT:                          ~$1-5/month")
         print(f"   " + "-" * 50)
@@ -694,6 +736,19 @@ def list_clusters():
     except Exception as e:
         print(f"❌ Error listing clusters: {e}")
 
+
+def list_node_pool_profiles():
+    """Print available ML node pool profiles."""
+    print("\nML node pool profiles:")
+    for name, profile in NODE_POOL_PROFILES.items():
+        print(
+            f"  - {name}: machine={profile['ml_machine_type']}, "
+            f"disk={profile['ml_disk_size_gb']}Gi, "
+            f"max_nodes={profile['ml_max_nodes']}"
+        )
+        print(f"      {profile['description']}")
+
+
 def main():
     """Main function to handle cluster operations."""
     parser = argparse.ArgumentParser(
@@ -701,8 +756,8 @@ def main():
     )
     parser.add_argument(
         "action",
-        choices=["create", "delete", "list", "scale"],
-        help="Action to perform: create cluster, delete cluster, list clusters, or scale cluster"
+        choices=["create", "delete", "list", "scale", "profiles"],
+        help="Action to perform: create cluster, delete cluster, list clusters, scale cluster, or show profiles"
     )
     parser.add_argument(
         "--name",
@@ -724,6 +779,12 @@ def main():
         "--pool",
         help="Specific node pool to scale (default: scale all pools)"
     )
+    parser.add_argument(
+        "--ml-profile",
+        choices=sorted(NODE_POOL_PROFILES.keys()),
+        default=DEFAULT_NODE_POOL_PROFILE,
+        help="ML node pool profile for cluster creation"
+    )
     
     args = parser.parse_args()
     
@@ -733,7 +794,7 @@ def main():
     
     if args.action == "create":
         enable_spot = not args.no_spot
-        success = create_gke_cluster(args.name, enable_spot)
+        success = create_gke_cluster(args.name, enable_spot, args.ml_profile)
         if not success:
             sys.exit(1)
     elif args.action == "delete":
@@ -746,6 +807,8 @@ def main():
         success = scale_cluster(args.name, args.nodes, args.pool)
         if not success:
             sys.exit(1)
+    elif args.action == "profiles":
+        list_node_pool_profiles()
 
 if __name__ == "__main__":
     main()
