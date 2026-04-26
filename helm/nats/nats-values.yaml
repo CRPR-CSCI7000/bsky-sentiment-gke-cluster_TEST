@@ -46,3 +46,10 @@ podTemplate:
 # Include nats-box for debugging ML pipeline
 natsBox:
   enabled: true
+
+# Optional ML taint-policy alignment example:
+# tolerations:
+#   - key: "workload-type"
+#     operator: "Equal"
+#     value: "ml-inference"
+#     effect: "NoSchedule"

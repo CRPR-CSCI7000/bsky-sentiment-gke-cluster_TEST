@@ -8,7 +8,7 @@ This script creates a Google Kubernetes Engine (GKE) cluster optimized for cost 
 - **Zone**: us-central1-b
 - **Region**: us-central1
 - **Default Node Pool**: t2d-standard-2 (2 vCPUs, 8GB RAM)
-- **ML Node Pool**: n2d-highcpu-4 (4 vCPUs, 4GB RAM) with dedicated=ml:NoSchedule taint
+- **ML Node Pool**: n2d-highcpu-4 (4 vCPUs, 4GB RAM) with policy-driven taints
 - **Initial Node Count**: 3 nodes per pool
 - **Instance Type**: Spot instances (preemptible) for 60-91% cost savings
 - **Disk**: 20GB standard persistent disk for default pool, 50GB for ML pool
@@ -23,6 +23,7 @@ This script creates a Google Kubernetes Engine (GKE) cluster optimized for cost 
 - ✅ Automatic Cloud NAT setup for internet access
 - ✅ Dual node pools (default + ML-optimized)
 - ✅ ML pool autoscaling (0-6 nodes)
+- ✅ Taint policy selection via `--taint-policy`
 - ✅ Workload Identity for secure GCP access
 - ✅ Cost Management for cost allocation tracking
 - ✅ Container-Optimized OS (COS_CONTAINERD)
@@ -75,6 +76,9 @@ python gke-cluster.py create --name my-cluster
 
 # Create cluster without spot instances (more expensive but more reliable)
 python gke-cluster.py create --no-spot
+
+# Create cluster with legacy-compatible taint policy
+python gke-cluster.py create --taint-policy legacy-compatible
 ```
 
 The script will:
@@ -102,6 +106,12 @@ python gke-cluster.py scale --nodes 2 --pool default-pool
 
 ```bash
 python gke-cluster.py list
+```
+
+### List Taint Policies
+
+```bash
+python gke-cluster.py taint-policies
 ```
 
 ### Delete a Cluster
@@ -147,15 +157,16 @@ kubectl get nodes --show-labels | grep pool
 - **Machine Type**: n2d-highcpu-4 (4 vCPUs, 4GB RAM)
 - **Purpose**: ML inference workloads (optimized for ONNX INT8 models)
 - **Disk**: 50GB standard persistent disk
-- **Taint**: `dedicated=ml:NoSchedule`
+- **Default Taint**: `workload-type=ml-inference:NoSchedule`
+- **Optional Legacy Taint Policy**: `dedicated=ml:NoSchedule`
 - **Autoscaling**: Enabled (0-6 nodes)
 
 To deploy to ML pool, add toleration and node selector:
 ```yaml
 tolerations:
-- key: "dedicated"
+- key: "workload-type"
   operator: "Equal"
-  value: "ml"
+  value: "ml-inference"
   effect: "NoSchedule"
 nodeSelector:
   cloud.google.com/gke-nodepool: ml-pool

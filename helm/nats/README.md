@@ -2,6 +2,10 @@
 
 This directory contains NATS JetStream configuration and examples for the GKE cluster.
 
+For ML-targeted workloads in this cluster, default tolerations now use
+`workload-type=ml-inference:NoSchedule` (legacy policy remains available via
+`--taint-policy legacy-compatible` during cluster creation).
+
 ## Files Structure
 ```
 nats/
